@@ -24,6 +24,8 @@ Runs dependency installation, optional database migrations, typecheck, lint, tes
 | `test_cmd` | string | `''` | Test command (skipped when empty) |
 | `build_cmd` | string | `''` | Build command (skipped when empty) |
 | `env_vars` | string | `''` | Multiline `KEY=VALUE` exported to `GITHUB_ENV` |
+| `postgres_image` | string | `''` | Optional Postgres image (auto-exports `DATABASE_URL`) |
+| `db_name` | string | `'app_ci'` | Database name for `postgres_image` |
 | `postgres_image` | string | `''` | Optional container image (e.g. `postgres:16`, `postgis/postgis:17-3.5`) |
 | `db_name` | string | `'app_ci'` | Database created when `postgres_image` is set |
 | `db_migrate_cmd` | string | `''` | Migration command run after Postgres becomes ready on `127.0.0.1:5432` |
@@ -42,6 +44,8 @@ Supports `uv` (default) and `pip` projects with `ruff`, `mypy`, and `pytest`.
 | `mypy_path` | string | `''` | Target path for `mypy` (empty skips) |
 | `test_cmd` | string | `'pytest'` | Test command (empty skips) |
 | `env_vars` | string | `''` | Multiline `KEY=VALUE` exported to `GITHUB_ENV` |
+| `postgres_image` | string | `''` | Optional Postgres image (auto-exports `DATABASE_URL`) |
+| `db_name` | string | `'app_ci'` | Database name for `postgres_image` |
 
 ### `ci-flutter.yml`
 

@@ -43,6 +43,16 @@ on:
         required: false
         type: string
         default: ''
+      postgres_image:
+        description: Optional Postgres/PostGIS container image for CI (e.g. postgres:17-alpine).
+        required: false
+        type: string
+        default: ''
+      db_name:
+        description: Postgres database name when postgres_image is set.
+        required: false
+        type: string
+        default: app_ci
 
 permissions:
   contents: read
@@ -57,6 +67,30 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Start Postgres container
+        if: inputs.postgres_image != ''
+        shell: bash
+        env:
+          POSTGRES_IMAGE: ${{ inputs.postgres_image }}
+          DB_NAME: ${{ inputs.db_name }}
+        run: |
+          set -euo pipefail
+          docker run -d --name ci-postgres \
+            -p 5432:5432 \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=postgres \
+            -e POSTGRES_DB="$DB_NAME" \
+            "$POSTGRES_IMAGE"
+          for _ in $(seq 1 30); do
+            if docker exec ci-postgres pg_isready -h 127.0.0.1 -p 5432 -U postgres -d "$DB_NAME" >/dev/null 2>&1; then
+              echo "DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/$DB_NAME" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs ci-postgres >&2 || true
+          exit 1
 
       - name: Resolve Python version
         id: pyver

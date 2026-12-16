@@ -67,11 +67,13 @@ if [[ -f .github/workflows/ci-python.yml ]]; then
   assert_ruby "ci-python.yml defines required uv/pip/ruff/mypy/pytest inputs" ".github/workflows/ci-python.yml" '
     on_block = doc["on"] || doc[true]
     inputs = on_block.dig("workflow_call", "inputs")
-    expected = %w[working_directory python_version package_manager run_ruff_check run_ruff_format mypy_path test_cmd env_vars]
+    expected = %w[working_directory python_version package_manager run_ruff_check run_ruff_format mypy_path test_cmd env_vars postgres_image db_name]
     missing = expected - inputs.keys
     abort "missing inputs: #{missing}" unless missing.empty?
     abort "package_manager default != uv" unless inputs.dig("package_manager", "default") == "uv"
   '
+  assert_ok "ci-python.yml runs postgres conditionally on TCP 127.0.0.1:5432" \
+    bash -c "! grep -q 'image: \${{ inputs.postgres_image }}' .github/workflows/ci-python.yml && grep -q 'POSTGRES_DB' .github/workflows/ci-python.yml && grep -Fq -- '-h 127.0.0.1 -p 5432' .github/workflows/ci-python.yml"
 fi
 
 if [[ -f .github/workflows/ci-flutter.yml ]]; then
