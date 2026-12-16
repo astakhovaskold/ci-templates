@@ -120,10 +120,26 @@ jobs:
           [[ "$STATUS" == "cancelled" ]] && icon="⚠️"
           msg="$(printf '%s %s [%s] — GitOps Bump (%s): %s\nActor: %s\nTarget: %s\nRun: %s' "$icon" "$REPO" "$REF_NAME" "$SERVICE_NAME" "$STATUS" "$ACTOR" "$TARGET_INFO" "$RUN_URL")"
           if [[ -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]]; then
-            jq -nc --arg chat_id "$TG_CHAT_ID" --arg text "$msg" '{chat_id: $chat_id, text: $text, disable_web_page_preview: true}' \
-              | curl -fsSL -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" -H 'Content-Type: application/json' -d @- >/dev/null
+            resp_file="$(mktemp)"
+            if http_code="$(jq -nc --arg chat_id "$TG_CHAT_ID" --arg text "$msg" '{chat_id: $chat_id, text: $text, disable_web_page_preview: true}' \
+              | curl -sS -o "$resp_file" -w '%{http_code}' -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" -H 'Content-Type: application/json' -d @-)"; then
+              if [[ "$http_code" -lt 200 || "$http_code" -ge 300 ]]; then
+                echo "::warning::Telegram notification failed (HTTP ${http_code}): $(cat "$resp_file")"
+              fi
+            else
+              echo "::warning::Telegram notification request failed"
+            fi
+            rm -f "$resp_file"
           fi
           if [[ -n "$SLACK_URL" ]]; then
-            jq -nc --arg text "$msg" '{text: $text}' \
-              | curl -fsSL -X POST "$SLACK_URL" -H 'Content-Type: application/json' -d @- >/dev/null
+            resp_file="$(mktemp)"
+            if http_code="$(jq -nc --arg text "$msg" '{text: $text}' \
+              | curl -sS -o "$resp_file" -w '%{http_code}' -X POST "$SLACK_URL" -H 'Content-Type: application/json' -d @-)"; then
+              if [[ "$http_code" -lt 200 || "$http_code" -ge 300 ]]; then
+                echo "::warning::Slack notification failed (HTTP ${http_code}): $(cat "$resp_file")"
+              fi
+            else
+              echo "::warning::Slack notification request failed"
+            fi
+            rm -f "$resp_file"
           fi
