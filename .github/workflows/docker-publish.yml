@@ -72,16 +72,16 @@ on:
     outputs:
       image:
         description: Full published image repository without tag.
-        value: ${{ needs.prepare.outputs.image }}
+        value: ${{ jobs.prepare.outputs.image }}
       primary_tag:
         description: Deterministic commit tag (sha-<short>).
-        value: ${{ needs.prepare.outputs.primary_tag }}
+        value: ${{ jobs.prepare.outputs.primary_tag }}
       tags:
         description: All published tags from docker/metadata-action.
-        value: ${{ needs.publish_default.outputs.tags || needs.publish_env.outputs.tags }}
+        value: ${{ jobs.publish_default.outputs.tags || jobs.publish_env.outputs.tags }}
       digest:
         description: Published image digest.
-        value: ${{ needs.publish_default.outputs.digest || needs.publish_env.outputs.digest }}
+        value: ${{ jobs.publish_default.outputs.digest || jobs.publish_env.outputs.digest }}
 
 permissions:
   contents: read

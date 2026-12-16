@@ -111,6 +111,7 @@ jobs:
             printf 'export DEPLOY_PATH=%q ENV_FILE=%q SVC=%q IMG_VAR=%q IMG=%q TAG_VAR=%q TAG=%q GHCR_USER=%q\n' \
               "$DEPLOY_PATH" "$ENV_FILE" "$COMPOSE_SERVICE" "$IMAGE_ENV_VAR" "$IMAGE" "$TAG_ENV_VAR" "$TAG" "$GHCR_USER"
             if [[ -n "$GHCR_TOKEN" ]]; then
+              # shellcheck disable=SC2016
               printf 'printf %%s %q | docker login ghcr.io -u "$GHCR_USER" --password-stdin\n' "$GHCR_TOKEN"
             fi
             cat <<'EOF'
@@ -172,6 +173,7 @@ jobs:
             printf 'export DEPLOY_PATH=%q ENV_FILE=%q SVC=%q IMG_VAR=%q IMG=%q TAG_VAR=%q TAG=%q GHCR_USER=%q\n' \
               "$DEPLOY_PATH" "$ENV_FILE" "$COMPOSE_SERVICE" "$IMAGE_ENV_VAR" "$IMAGE" "$TAG_ENV_VAR" "$TAG" "$GHCR_USER"
             if [[ -n "$GHCR_TOKEN" ]]; then
+              # shellcheck disable=SC2016
               printf 'printf %%s %q | docker login ghcr.io -u "$GHCR_USER" --password-stdin\n' "$GHCR_TOKEN"
             fi
             cat <<'EOF'
