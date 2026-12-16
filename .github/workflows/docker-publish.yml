@@ -1,0 +1,263 @@
+name: Docker Publish
+
+on:
+  workflow_call:
+    inputs:
+      image_name:
+        description: Image path without registry (defaults to github.repository lowercase).
+        required: false
+        type: string
+        default: ''
+      registry:
+        description: Target OCI registry.
+        required: false
+        type: string
+        default: ghcr.io
+      registry_username:
+        description: Username for OCI registry login (defaults to github.actor).
+        required: false
+        type: string
+        default: ''
+      context:
+        description: Docker build context path.
+        required: false
+        type: string
+        default: '.'
+      dockerfile:
+        description: Path to Dockerfile.
+        required: false
+        type: string
+        default: './Dockerfile'
+      cache_scope:
+        description: GHA buildx cache scope (defaults to image name).
+        required: false
+        type: string
+        default: ''
+      platforms:
+        description: Target platforms for buildx.
+        required: false
+        type: string
+        default: linux/amd64
+      tag_latest_on_default:
+        description: Also push latest tag when building default branch.
+        required: false
+        type: boolean
+        default: false
+      build_args:
+        description: Optional KEY=VALUE build arguments (one per line).
+        required: false
+        type: string
+        default: ''
+      notify_on:
+        description: Notification policy (failure, always, never).
+        required: false
+        type: string
+        default: failure
+      environment:
+        description: Optional GitHub Environment for build-time vars/secrets.
+        required: false
+        type: string
+        default: ''
+    secrets:
+      GHCR_TOKEN:
+        required: false
+      BUILD_SECRETS:
+        required: false
+      TELEGRAM_BOT_TOKEN:
+        required: false
+      TELEGRAM_CHAT_ID:
+        required: false
+      SLACK_WEBHOOK_URL:
+        required: false
+    outputs:
+      image:
+        description: Full published image repository without tag.
+        value: ${{ needs.prepare.outputs.image }}
+      primary_tag:
+        description: Deterministic commit tag (sha-<short>).
+        value: ${{ needs.prepare.outputs.primary_tag }}
+      tags:
+        description: All published tags from docker/metadata-action.
+        value: ${{ needs.publish_default.outputs.tags || needs.publish_env.outputs.tags }}
+      digest:
+        description: Published image digest.
+        value: ${{ needs.publish_default.outputs.digest || needs.publish_env.outputs.digest }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  prepare:
+    name: Prepare metadata
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.calc.outputs.image }}
+      primary_tag: ${{ steps.calc.outputs.primary_tag }}
+      cache_scope: ${{ steps.calc.outputs.cache_scope }}
+      tag_latest: ${{ steps.calc.outputs.tag_latest }}
+    steps:
+      - name: Calculate image metadata
+        id: calc
+        shell: bash
+        env:
+          REGISTRY: ${{ inputs.registry }}
+          IMAGE_NAME: ${{ inputs.image_name }}
+          CACHE_SCOPE: ${{ inputs.cache_scope }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TAG_LATEST_FLAG: ${{ inputs.tag_latest_on_default }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$IMAGE_NAME" ]]; then
+            if [[ "$IMAGE_NAME" == */* ]]; then
+              img_path="$IMAGE_NAME"
+            else
+              img_path="${OWNER}/${IMAGE_NAME}"
+            fi
+          else
+            img_path="$REPO"
+          fi
+          img_path="$(printf '%s' "$img_path" | tr '[:upper:]' '[:lower:]')"
+          full_image="${REGISTRY}/${img_path}"
+          short_sha="${SHA:0:7}"
+          scope="${CACHE_SCOPE:-${img_path//\//_}}"
+          tag_latest="false"
+          if [[ "$TAG_LATEST_FLAG" == "true" && -n "$DEFAULT_BRANCH" && "$REF" == "refs/heads/${DEFAULT_BRANCH}" ]]; then
+            tag_latest="true"
+          fi
+          {
+            echo "image=$full_image"
+            echo "primary_tag=sha-$short_sha"
+            echo "cache_scope=$scope"
+            echo "tag_latest=$tag_latest"
+          } >> "$GITHUB_OUTPUT"
+
+  publish_default:
+    name: Build & Push
+    needs: prepare
+    if: inputs.environment == ''
+    runs-on: ubuntu-latest
+    outputs:
+      tags: ${{ steps.meta.outputs.tags }}
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ inputs.registry }}
+          username: ${{ inputs.registry_username || github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || github.token }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ needs.prepare.outputs.image }}
+          tags: |
+            type=raw,value=${{ needs.prepare.outputs.primary_tag }}
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern=v{{version}}
+            type=raw,value=latest,enable=${{ needs.prepare.outputs.tag_latest == 'true' }}
+      - id: image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: ${{ inputs.platforms }}
+          push: true
+          provenance: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: ${{ inputs.build_args }}
+          secrets: ${{ secrets.BUILD_SECRETS }}
+          cache-from: type=gha,scope=${{ needs.prepare.outputs.cache_scope }}
+          cache-to: type=gha,mode=max,scope=${{ needs.prepare.outputs.cache_scope }}
+
+  publish_env:
+    name: Build & Push (${{ inputs.environment }})
+    needs: prepare
+    if: inputs.environment != ''
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    outputs:
+      tags: ${{ steps.meta.outputs.tags }}
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ inputs.registry }}
+          username: ${{ inputs.registry_username || github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || github.token }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ needs.prepare.outputs.image }}
+          tags: |
+            type=raw,value=${{ needs.prepare.outputs.primary_tag }}
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern=v{{version}}
+            type=raw,value=latest,enable=${{ needs.prepare.outputs.tag_latest == 'true' }}
+      - id: image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: ${{ inputs.platforms }}
+          push: true
+          provenance: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: ${{ inputs.build_args }}
+          secrets: ${{ secrets.BUILD_SECRETS }}
+          cache-from: type=gha,scope=${{ needs.prepare.outputs.cache_scope }}
+          cache-to: type=gha,mode=max,scope=${{ needs.prepare.outputs.cache_scope }}
+
+  notify:
+    name: Notify Publish
+    needs: [prepare, publish_default, publish_env]
+    if: always() && inputs.notify_on != 'never' && (inputs.notify_on == 'always' || needs.prepare.result == 'failure' || needs.publish_default.result == 'failure' || needs.publish_env.result == 'failure' || needs.prepare.result == 'cancelled' || needs.publish_default.result == 'cancelled' || needs.publish_env.result == 'cancelled')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Telegram / Slack notification
+        shell: bash
+        env:
+          PREP: ${{ needs.prepare.result }}
+          DEF_RES: ${{ needs.publish_default.result }}
+          ENV_RES: ${{ needs.publish_env.result }}
+          IMAGE_REF: ${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.primary_tag }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SLACK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TG_TOKEN" || -z "$TG_CHAT_ID" ]] && [[ -z "$SLACK_URL" ]]; then
+            echo "No Telegram or Slack secrets configured; skipping notification."
+            exit 0
+          fi
+          status="success"
+          icon="✅"
+          if [[ "$PREP" == "failure" || "$DEF_RES" == "failure" || "$ENV_RES" == "failure" ]]; then
+            status="failure"; icon="❌"
+          elif [[ "$PREP" == "cancelled" || "$DEF_RES" == "cancelled" || "$ENV_RES" == "cancelled" ]]; then
+            status="cancelled"; icon="⚠️"
+          fi
+          msg="$(printf '%s %s [%s] — Docker Publish: %s\nActor: %s\nImage: %s\nRun: %s' "$icon" "$REPO" "$REF_NAME" "$status" "$ACTOR" "$IMAGE_REF" "$RUN_URL")"
+          if [[ -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]]; then
+            jq -nc --arg chat_id "$TG_CHAT_ID" --arg text "$msg" '{chat_id: $chat_id, text: $text, disable_web_page_preview: true}' \
+              | curl -fsSL -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" -H 'Content-Type: application/json' -d @- >/dev/null
+          fi
+          if [[ -n "$SLACK_URL" ]]; then
+            jq -nc --arg text "$msg" '{text: $text}' \
+              | curl -fsSL -X POST "$SLACK_URL" -H 'Content-Type: application/json' -d @- >/dev/null
+          fi

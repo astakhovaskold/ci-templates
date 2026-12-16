@@ -1,0 +1,196 @@
+name: Python CI
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: Subdirectory to run Python commands in.
+        required: false
+        type: string
+        default: '.'
+      python_version:
+        description: Python version override (defaults to .python-version or 3.12).
+        required: false
+        type: string
+        default: ''
+      package_manager:
+        description: Package manager (uv or pip).
+        required: false
+        type: string
+        default: uv
+      run_ruff_check:
+        description: Run ruff check.
+        required: false
+        type: boolean
+        default: true
+      run_ruff_format:
+        description: Run ruff format --check.
+        required: false
+        type: boolean
+        default: true
+      mypy_path:
+        description: Target path for mypy (empty to skip).
+        required: false
+        type: string
+        default: ''
+      test_cmd:
+        description: Test command (empty to skip).
+        required: false
+        type: string
+        default: pytest
+      env_vars:
+        description: Extra KEY=VALUE lines exported to GITHUB_ENV before steps run.
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate (${{ inputs.working_directory }})
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve Python version
+        id: pyver
+        shell: bash
+        env:
+          EXPLICIT_VERSION: ${{ inputs.python_version }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$EXPLICIT_VERSION" ]]; then
+            echo "version=$EXPLICIT_VERSION" >> "$GITHUB_OUTPUT"
+          elif [[ -f .python-version ]]; then
+            echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=3.12" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install uv
+        if: inputs.package_manager == 'uv'
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ steps.pyver.outputs.version }}
+
+      - name: Export env_vars
+        if: inputs.env_vars != ''
+        shell: bash
+        env:
+          ENV_VARS: ${{ inputs.env_vars }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r line; do
+            line="${line%$'\r'}"
+            line="${line#export }"
+            [[ -z "${line//[[:space:]]/}" || "$line" =~ ^[[:space:]]*# ]] && continue
+            if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+              key="${BASH_REMATCH[1]}"
+              val="${BASH_REMATCH[2]}"
+              if [[ "$val" =~ ^\"(.*)\"$ || "$val" =~ ^\'(.*)\'$ ]]; then
+                val="${BASH_REMATCH[1]}"
+              fi
+              {
+                echo "${key}<<__CI_ENV_EOF__"
+                printf '%s\n' "$val"
+                echo "__CI_ENV_EOF__"
+              } >> "$GITHUB_ENV"
+            else
+              echo "ERROR: Invalid env_vars line: $line" >&2
+              exit 1
+            fi
+          done <<< "$ENV_VARS"
+
+      - name: Install dependencies
+        shell: bash
+        env:
+          PKG_MGR: ${{ inputs.package_manager }}
+        run: |
+          set -euo pipefail
+          case "$PKG_MGR" in
+            uv)
+              if [[ -f uv.lock ]]; then
+                uv sync --frozen
+              else
+                uv sync
+              fi
+              ;;
+            pip)
+              python -m pip install --upgrade pip
+              if [[ -f requirements.txt ]]; then
+                pip install -r requirements.txt
+              fi
+              if [[ -f pyproject.toml ]]; then
+                if python -c 'import tomllib,sys; d=tomllib.load(open("pyproject.toml","rb")); sys.exit(0 if "dev" in d.get("project",{}).get("optional-dependencies",{}) else 1)'; then
+                  pip install -e ".[dev]"
+                else
+                  pip install -e .
+                fi
+              fi
+              ;;
+            *)
+              echo "Unsupported package_manager: $PKG_MGR" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Ruff lint check
+        if: inputs.run_ruff_check
+        shell: bash
+        env:
+          PKG_MGR: ${{ inputs.package_manager }}
+        run: |
+          if [[ "$PKG_MGR" == "uv" ]]; then
+            uv run ruff check .
+          else
+            ruff check .
+          fi
+
+      - name: Ruff format check
+        if: inputs.run_ruff_format
+        shell: bash
+        env:
+          PKG_MGR: ${{ inputs.package_manager }}
+        run: |
+          if [[ "$PKG_MGR" == "uv" ]]; then
+            uv run ruff format --check .
+          else
+            ruff format --check .
+          fi
+
+      - name: Mypy type check
+        if: inputs.mypy_path != ''
+        shell: bash
+        env:
+          PKG_MGR: ${{ inputs.package_manager }}
+          MYPY_PATH: ${{ inputs.mypy_path }}
+        run: |
+          if [[ "$PKG_MGR" == "uv" ]]; then
+            uv run mypy "$MYPY_PATH"
+          else
+            mypy "$MYPY_PATH"
+          fi
+
+      - name: Run tests
+        if: inputs.test_cmd != ''
+        shell: bash
+        env:
+          PKG_MGR: ${{ inputs.package_manager }}
+          TEST_CMD: ${{ inputs.test_cmd }}
+        run: |
+          if [[ "$PKG_MGR" == "uv" ]]; then
+            uv run bash -eo pipefail -c "$TEST_CMD"
+          else
+            bash -eo pipefail -c "$TEST_CMD"
+          fi

@@ -1,0 +1,226 @@
+name: Deploy Docker Compose over SSH
+
+on:
+  workflow_call:
+    inputs:
+      deploy_path:
+        description: Working directory on remote host containing compose file.
+        required: true
+        type: string
+      compose_service:
+        description: Service name to pull and recreate.
+        required: true
+        type: string
+      image:
+        description: Full image reference without tag.
+        required: true
+        type: string
+      tag:
+        description: Image tag to deploy.
+        required: true
+        type: string
+      image_env_var:
+        description: Env variable name passed to docker compose for image repo.
+        required: false
+        type: string
+        default: APP_IMAGE
+      tag_env_var:
+        description: Env variable name passed to docker compose for image tag.
+        required: false
+        type: string
+        default: APP_TAG
+      env_file:
+        description: Env file passed to docker compose.
+        required: false
+        type: string
+        default: '.env'
+      environment:
+        description: Optional GitHub Environment holding SSH/registry secrets (empty skips environment).
+        required: false
+        type: string
+        default: production-deploy
+      notify_on:
+        description: Notification policy (failure, always, never).
+        required: false
+        type: string
+        default: failure
+    secrets:
+      DEPLOY_SSH_PRIVATE_KEY:
+        required: true
+      DEPLOY_KNOWN_HOSTS:
+        required: false
+      DEPLOY_GHCR_READ_TOKEN:
+        required: false
+      TELEGRAM_BOT_TOKEN:
+        required: false
+      TELEGRAM_CHAT_ID:
+        required: false
+      SLACK_WEBHOOK_URL:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy_default:
+    name: Deploy (${{ inputs.compose_service }})
+    if: inputs.environment == ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start SSH agent
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+
+      - name: Trust remote host
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_SSH_HOST }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_SSH_PORT || '22' }}
+          PINNED_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?Missing vars.DEPLOY_SSH_HOST}"
+          install -d -m 700 ~/.ssh
+          if [[ -n "$PINNED_KNOWN_HOSTS" ]]; then
+            printf '%s\n' "$PINNED_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          fi
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Pull and restart compose service
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_SSH_HOST }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_SSH_PORT || '22' }}
+          DEPLOY_USER: ${{ vars.DEPLOY_SSH_USER }}
+          DEPLOY_PATH: ${{ inputs.deploy_path }}
+          COMPOSE_SERVICE: ${{ inputs.compose_service }}
+          IMAGE: ${{ inputs.image }}
+          TAG: ${{ inputs.tag }}
+          IMAGE_ENV_VAR: ${{ inputs.image_env_var }}
+          TAG_ENV_VAR: ${{ inputs.tag_env_var }}
+          ENV_FILE: ${{ inputs.env_file }}
+          GHCR_USER: ${{ vars.DEPLOY_GHCR_USERNAME || github.actor }}
+          GHCR_TOKEN: ${{ secrets.DEPLOY_GHCR_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_USER:?Missing vars.DEPLOY_SSH_USER}"
+          {
+            printf 'export DEPLOY_PATH=%q ENV_FILE=%q SVC=%q IMG_VAR=%q IMG=%q TAG_VAR=%q TAG=%q GHCR_USER=%q\n' \
+              "$DEPLOY_PATH" "$ENV_FILE" "$COMPOSE_SERVICE" "$IMAGE_ENV_VAR" "$IMAGE" "$TAG_ENV_VAR" "$TAG" "$GHCR_USER"
+            if [[ -n "$GHCR_TOKEN" ]]; then
+              printf 'printf %%s %q | docker login ghcr.io -u "$GHCR_USER" --password-stdin\n' "$GHCR_TOKEN"
+            fi
+            cat <<'EOF'
+          set -euo pipefail
+          cd "$DEPLOY_PATH"
+          env "${IMG_VAR}=${IMG}" "${TAG_VAR}=${TAG}" docker compose --env-file "$ENV_FILE" pull "$SVC"
+          env "${IMG_VAR}=${IMG}" "${TAG_VAR}=${TAG}" docker compose --env-file "$ENV_FILE" up -d --no-deps "$SVC"
+          docker compose --env-file "$ENV_FILE" ps "$SVC"
+          EOF
+          } | ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" bash -s
+
+  deploy_env:
+    name: Deploy (${{ inputs.compose_service }} / ${{ inputs.environment }})
+    if: inputs.environment != ''
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start SSH agent
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+
+      - name: Trust remote host
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_SSH_HOST }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_SSH_PORT || '22' }}
+          PINNED_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?Missing vars.DEPLOY_SSH_HOST}"
+          install -d -m 700 ~/.ssh
+          if [[ -n "$PINNED_KNOWN_HOSTS" ]]; then
+            printf '%s\n' "$PINNED_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          fi
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Pull and restart compose service
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_SSH_HOST }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_SSH_PORT || '22' }}
+          DEPLOY_USER: ${{ vars.DEPLOY_SSH_USER }}
+          DEPLOY_PATH: ${{ inputs.deploy_path }}
+          COMPOSE_SERVICE: ${{ inputs.compose_service }}
+          IMAGE: ${{ inputs.image }}
+          TAG: ${{ inputs.tag }}
+          IMAGE_ENV_VAR: ${{ inputs.image_env_var }}
+          TAG_ENV_VAR: ${{ inputs.tag_env_var }}
+          ENV_FILE: ${{ inputs.env_file }}
+          GHCR_USER: ${{ vars.DEPLOY_GHCR_USERNAME || github.actor }}
+          GHCR_TOKEN: ${{ secrets.DEPLOY_GHCR_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_USER:?Missing vars.DEPLOY_SSH_USER}"
+          {
+            printf 'export DEPLOY_PATH=%q ENV_FILE=%q SVC=%q IMG_VAR=%q IMG=%q TAG_VAR=%q TAG=%q GHCR_USER=%q\n' \
+              "$DEPLOY_PATH" "$ENV_FILE" "$COMPOSE_SERVICE" "$IMAGE_ENV_VAR" "$IMAGE" "$TAG_ENV_VAR" "$TAG" "$GHCR_USER"
+            if [[ -n "$GHCR_TOKEN" ]]; then
+              printf 'printf %%s %q | docker login ghcr.io -u "$GHCR_USER" --password-stdin\n' "$GHCR_TOKEN"
+            fi
+            cat <<'EOF'
+          set -euo pipefail
+          cd "$DEPLOY_PATH"
+          env "${IMG_VAR}=${IMG}" "${TAG_VAR}=${TAG}" docker compose --env-file "$ENV_FILE" pull "$SVC"
+          env "${IMG_VAR}=${IMG}" "${TAG_VAR}=${TAG}" docker compose --env-file "$ENV_FILE" up -d --no-deps "$SVC"
+          docker compose --env-file "$ENV_FILE" ps "$SVC"
+          EOF
+          } | ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" bash -s
+
+  notify:
+    name: Notify Compose Deploy
+    needs: [deploy_default, deploy_env]
+    if: always() && inputs.notify_on != 'never' && (inputs.notify_on == 'always' || needs.deploy_default.result == 'failure' || needs.deploy_env.result == 'failure' || needs.deploy_default.result == 'cancelled' || needs.deploy_env.result == 'cancelled')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Telegram / Slack notification
+        shell: bash
+        env:
+          DEF_RES: ${{ needs.deploy_default.result }}
+          ENV_RES: ${{ needs.deploy_env.result }}
+          COMPOSE_SERVICE: ${{ inputs.compose_service }}
+          IMAGE_REF: ${{ inputs.image }}:${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SLACK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TG_TOKEN" || -z "$TG_CHAT_ID" ]] && [[ -z "$SLACK_URL" ]]; then
+            echo "No Telegram or Slack secrets configured; skipping notification."
+            exit 0
+          fi
+          status="success"; icon="✅"
+          if [[ "$DEF_RES" == "failure" || "$ENV_RES" == "failure" ]]; then
+            status="failure"; icon="❌"
+          elif [[ "$DEF_RES" == "cancelled" || "$ENV_RES" == "cancelled" ]]; then
+            status="cancelled"; icon="⚠️"
+          fi
+          msg="$(printf '%s %s [%s] — Compose Deploy (%s): %s\nActor: %s\nImage: %s\nRun: %s' "$icon" "$REPO" "$REF_NAME" "$COMPOSE_SERVICE" "$status" "$ACTOR" "$IMAGE_REF" "$RUN_URL")"
+          if [[ -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]]; then
+            jq -nc --arg chat_id "$TG_CHAT_ID" --arg text "$msg" '{chat_id: $chat_id, text: $text, disable_web_page_preview: true}' \
+              | curl -fsSL -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" -H 'Content-Type: application/json' -d @- >/dev/null
+          fi
+          if [[ -n "$SLACK_URL" ]]; then
+            jq -nc --arg text "$msg" '{text: $text}' \
+              | curl -fsSL -X POST "$SLACK_URL" -H 'Content-Type: application/json' -d @- >/dev/null
+          fi

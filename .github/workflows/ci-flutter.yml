@@ -1,0 +1,105 @@
+name: Flutter CI
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: Subdirectory containing pubspec.yaml.
+        required: false
+        type: string
+        default: '.'
+      java_version:
+        description: Temurin Java version.
+        required: false
+        type: string
+        default: '17'
+      flutter_channel:
+        description: Flutter SDK channel.
+        required: false
+        type: string
+        default: stable
+      run_gen_l10n:
+        description: Run flutter gen-l10n when l10n.yaml is present.
+        required: false
+        type: boolean
+        default: true
+      analyze_cmd:
+        description: Static analysis command (empty to skip).
+        required: false
+        type: string
+        default: 'flutter analyze --no-fatal-infos'
+      test_cmd:
+        description: Flutter test command (empty to skip).
+        required: false
+        type: string
+        default: 'flutter test --exclude-tags=golden'
+      build_bundle:
+        description: Verify asset/code compilation with flutter build bundle.
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Flutter CI (ubuntu-latest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java_version }}
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ inputs.flutter_channel }}
+          cache: true
+
+      - name: Cache Pub dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: ${{ runner.os }}-pub-${{ hashFiles('**/pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pub-
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Generate localizations
+        if: inputs.run_gen_l10n
+        shell: bash
+        run: |
+          if [[ -f l10n.yaml ]]; then
+            flutter gen-l10n
+          else
+            echo "No l10n.yaml present; skipping flutter gen-l10n."
+          fi
+
+      - name: Static analysis
+        if: inputs.analyze_cmd != ''
+        shell: bash
+        env:
+          CMD: ${{ inputs.analyze_cmd }}
+        run: bash -eo pipefail -c "$CMD"
+
+      - name: Run tests
+        if: inputs.test_cmd != ''
+        shell: bash
+        env:
+          CMD: ${{ inputs.test_cmd }}
+        run: bash -eo pipefail -c "$CMD"
+
+      - name: Build bundle verification
+        if: inputs.build_bundle
+        run: flutter build bundle

@@ -1,0 +1,129 @@
+name: Deploy GitOps Tag Bump
+
+on:
+  workflow_call:
+    inputs:
+      infra_repo:
+        description: Target GitOps repository in owner/repo format.
+        required: true
+        type: string
+      values_file:
+        description: Path inside infra_repo (e.g. projects/my-app/values.yaml).
+        required: true
+        type: string
+      service_name:
+        description: Service key under .services in values_file.
+        required: true
+        type: string
+      new_tag:
+        description: New image tag to commit.
+        required: true
+        type: string
+      target_branch:
+        description: Target branch in infra_repo.
+        required: false
+        type: string
+        default: main
+      notify_on:
+        description: Notification policy (failure, always, never).
+        required: false
+        type: string
+        default: failure
+    secrets:
+      INFRA_DEPLOY_KEY:
+        required: true
+      TELEGRAM_BOT_TOKEN:
+        required: false
+      TELEGRAM_CHAT_ID:
+        required: false
+      SLACK_WEBHOOK_URL:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  bump:
+    name: Bump GitOps Tag
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start SSH agent
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.INFRA_DEPLOY_KEY }}
+
+      - name: Checkout infra repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.infra_repo }}
+          ref: ${{ inputs.target_branch }}
+          ssh-key: ${{ secrets.INFRA_DEPLOY_KEY }}
+          persist-credentials: true
+
+      - name: Update image.tag in values_file
+        shell: bash
+        env:
+          VALUES_FILE: ${{ inputs.values_file }}
+          SERVICE_NAME: ${{ inputs.service_name }}
+          NEW_TAG: ${{ inputs.new_tag }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          SOURCE_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$VALUES_FILE" ]]; then
+            echo "ERROR: Missing $VALUES_FILE" >&2
+            exit 1
+          fi
+          if ! yq -e '.services[strenv(SERVICE_NAME)].image' "$VALUES_FILE" >/dev/null 2>&1; then
+            echo "ERROR: Missing .services.${SERVICE_NAME}.image in $VALUES_FILE" >&2
+            exit 1
+          fi
+          yq -i '.services[strenv(SERVICE_NAME)].image.tag = strenv(NEW_TAG)' "$VALUES_FILE"
+          if git diff --quiet -- "$VALUES_FILE"; then
+            echo "Tag already matches $NEW_TAG; nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add "$VALUES_FILE"
+          git commit -m "chore(${SERVICE_NAME}): bump image tag to ${NEW_TAG} (from ${SOURCE_REPO})"
+          git pull --rebase origin "$TARGET_BRANCH"
+          git push origin "HEAD:${TARGET_BRANCH}"
+
+  notify:
+    name: Notify GitOps Bump
+    needs: bump
+    if: always() && inputs.notify_on != 'never' && (inputs.notify_on == 'always' || needs.bump.result != 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Telegram / Slack notification
+        shell: bash
+        env:
+          STATUS: ${{ needs.bump.result }}
+          SERVICE_NAME: ${{ inputs.service_name }}
+          TARGET_INFO: ${{ inputs.infra_repo }}/${{ inputs.values_file }} -> ${{ inputs.new_tag }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SLACK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TG_TOKEN" || -z "$TG_CHAT_ID" ]] && [[ -z "$SLACK_URL" ]]; then
+            echo "No Telegram or Slack secrets configured; skipping notification."
+            exit 0
+          fi
+          icon="❌"
+          [[ "$STATUS" == "success" ]] && icon="✅"
+          [[ "$STATUS" == "cancelled" ]] && icon="⚠️"
+          msg="$(printf '%s %s [%s] — GitOps Bump (%s): %s\nActor: %s\nTarget: %s\nRun: %s' "$icon" "$REPO" "$REF_NAME" "$SERVICE_NAME" "$STATUS" "$ACTOR" "$TARGET_INFO" "$RUN_URL")"
+          if [[ -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]]; then
+            jq -nc --arg chat_id "$TG_CHAT_ID" --arg text "$msg" '{chat_id: $chat_id, text: $text, disable_web_page_preview: true}' \
+              | curl -fsSL -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" -H 'Content-Type: application/json' -d @- >/dev/null
+          fi
+          if [[ -n "$SLACK_URL" ]]; then
+            jq -nc --arg text "$msg" '{text: $text}' \
+              | curl -fsSL -X POST "$SLACK_URL" -H 'Content-Type: application/json' -d @- >/dev/null
+          fi

@@ -1,0 +1,235 @@
+name: Node CI
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: Subdirectory to run Node commands in.
+        required: false
+        type: string
+        default: '.'
+      node_version:
+        description: Node.js major or semver version.
+        required: false
+        type: string
+        default: '22'
+      package_manager:
+        description: Package manager (yarn, pnpm, npm).
+        required: false
+        type: string
+        default: yarn
+      pnpm_version:
+        description: pnpm version override (leave empty to honor packageManager in package.json).
+        required: false
+        type: string
+        default: ''
+      corepack:
+        description: Enable Corepack before installing dependencies (required for Yarn 4+).
+        required: false
+        type: boolean
+        default: false
+      install_cmd:
+        description: Override dependency install command. Leave empty for frozen default.
+        required: false
+        type: string
+        default: ''
+      lint_cmd:
+        description: Lint command (empty to skip).
+        required: false
+        type: string
+        default: ''
+      lint_blocking:
+        description: Fail job if lint_cmd exits non-zero.
+        required: false
+        type: boolean
+        default: true
+      typecheck_cmd:
+        description: Typecheck command (empty to skip).
+        required: false
+        type: string
+        default: ''
+      test_cmd:
+        description: Test command (empty to skip).
+        required: false
+        type: string
+        default: ''
+      build_cmd:
+        description: Build command (empty to skip).
+        required: false
+        type: string
+        default: ''
+      env_vars:
+        description: Extra KEY=VALUE lines exported to GITHUB_ENV before steps run.
+        required: false
+        type: string
+        default: ''
+      postgres_image:
+        description: Optional Postgres/PostGIS container image for CI (e.g. postgres:16).
+        required: false
+        type: string
+        default: ''
+      db_name:
+        description: Postgres database name when postgres_image is set.
+        required: false
+        type: string
+        default: app_ci
+      db_migrate_cmd:
+        description: Optional database migration command run after Postgres starts.
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate (${{ inputs.working_directory }})
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Start Postgres container
+        if: inputs.postgres_image != ''
+        shell: bash
+        env:
+          POSTGRES_IMAGE: ${{ inputs.postgres_image }}
+          DB_NAME: ${{ inputs.db_name }}
+        run: |
+          set -euo pipefail
+          docker run -d --name ci-postgres \
+            -p 5432:5432 \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=postgres \
+            -e POSTGRES_DB="$DB_NAME" \
+            "$POSTGRES_IMAGE"
+          for _ in $(seq 1 30); do
+            if docker exec ci-postgres pg_isready -h 127.0.0.1 -p 5432 -U postgres -d "$DB_NAME" >/dev/null 2>&1; then
+              echo "DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/$DB_NAME" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs ci-postgres >&2 || true
+          exit 1
+
+      - name: Setup pnpm
+        if: inputs.package_manager == 'pnpm'
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ inputs.pnpm_version }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Enable Corepack
+        if: inputs.corepack && inputs.package_manager != 'pnpm'
+        shell: bash
+        run: corepack enable
+
+      - name: Export env_vars
+        if: inputs.env_vars != ''
+        shell: bash
+        env:
+          ENV_VARS: ${{ inputs.env_vars }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r line; do
+            line="${line%$'\r'}"
+            line="${line#export }"
+            [[ -z "${line//[[:space:]]/}" || "$line" =~ ^[[:space:]]*# ]] && continue
+            if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+              key="${BASH_REMATCH[1]}"
+              val="${BASH_REMATCH[2]}"
+              if [[ "$val" =~ ^\"(.*)\"$ || "$val" =~ ^\'(.*)\'$ ]]; then
+                val="${BASH_REMATCH[1]}"
+              fi
+              {
+                echo "${key}<<__CI_ENV_EOF__"
+                printf '%s\n' "$val"
+                echo "__CI_ENV_EOF__"
+              } >> "$GITHUB_ENV"
+            else
+              echo "ERROR: Invalid env_vars line: $line" >&2
+              exit 1
+            fi
+          done <<< "$ENV_VARS"
+
+      - name: Install dependencies
+        shell: bash
+        env:
+          PKG_MGR: ${{ inputs.package_manager }}
+          USE_COREPACK: ${{ inputs.corepack }}
+          CUSTOM_CMD: ${{ inputs.install_cmd }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$CUSTOM_CMD" ]]; then
+            bash -eo pipefail -c "$CUSTOM_CMD"
+            exit 0
+          fi
+          case "$PKG_MGR" in
+            yarn)
+              if [[ "$USE_COREPACK" == "true" ]]; then
+                yarn install --immutable
+              else
+                yarn install --frozen-lockfile
+              fi
+              ;;
+            pnpm)
+              pnpm install --frozen-lockfile
+              ;;
+            npm)
+              npm ci
+              ;;
+            *)
+              echo "Unsupported package_manager: $PKG_MGR" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Run database migrations
+        if: inputs.db_migrate_cmd != ''
+        shell: bash
+        env:
+          CMD: ${{ inputs.db_migrate_cmd }}
+        run: bash -eo pipefail -c "$CMD"
+
+      - name: Typecheck
+        if: inputs.typecheck_cmd != ''
+        shell: bash
+        env:
+          CMD: ${{ inputs.typecheck_cmd }}
+        run: bash -eo pipefail -c "$CMD"
+
+      - name: Lint
+        if: inputs.lint_cmd != ''
+        continue-on-error: ${{ !inputs.lint_blocking }}
+        shell: bash
+        env:
+          CMD: ${{ inputs.lint_cmd }}
+        run: bash -eo pipefail -c "$CMD"
+
+      - name: Test
+        if: inputs.test_cmd != ''
+        shell: bash
+        env:
+          CMD: ${{ inputs.test_cmd }}
+        run: bash -eo pipefail -c "$CMD"
+
+      - name: Build
+        if: inputs.build_cmd != ''
+        shell: bash
+        env:
+          CMD: ${{ inputs.build_cmd }}
+        run: bash -eo pipefail -c "$CMD"
+
+      - name: Stop Postgres container
+        if: always() && inputs.postgres_image != ''
+        shell: bash
+        run: docker rm -f ci-postgres >/dev/null 2>&1 || true

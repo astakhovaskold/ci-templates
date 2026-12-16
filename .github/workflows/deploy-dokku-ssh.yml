@@ -1,0 +1,163 @@
+name: Deploy Dokku over SSH
+
+on:
+  workflow_call:
+    inputs:
+      dokku_app:
+        description: Dokku application name on target host.
+        required: true
+        type: string
+      image:
+        description: Full image reference without tag/digest.
+        required: true
+        type: string
+      digest:
+        description: Published image digest (sha256:...).
+        required: true
+        type: string
+      environment:
+        description: Optional GitHub Environment holding DOKKU secrets (empty skips environment).
+        required: false
+        type: string
+        default: production
+      notify_on:
+        description: Notification policy (failure, always, never).
+        required: false
+        type: string
+        default: failure
+    secrets:
+      DOKKU_HOST:
+        required: true
+      DOKKU_SSH_PRIVATE_KEY:
+        required: true
+      DOKKU_KNOWN_HOSTS:
+        required: true
+      TELEGRAM_BOT_TOKEN:
+        required: false
+      TELEGRAM_CHAT_ID:
+        required: false
+      SLACK_WEBHOOK_URL:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy_default:
+    name: Deploy Dokku (${{ inputs.dokku_app }})
+    if: inputs.environment == ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure SSH known_hosts and key
+        shell: bash
+        env:
+          DOKKU_HOST: ${{ secrets.DOKKU_HOST }}
+          DOKKU_SSH_PRIVATE_KEY: ${{ secrets.DOKKU_SSH_PRIVATE_KEY }}
+          DOKKU_KNOWN_HOSTS: ${{ secrets.DOKKU_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DOKKU_HOST:?Missing DOKKU_HOST}"
+          : "${DOKKU_SSH_PRIVATE_KEY:?Missing DOKKU_SSH_PRIVATE_KEY}"
+          : "${DOKKU_KNOWN_HOSTS:?Missing DOKKU_KNOWN_HOSTS}"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DOKKU_SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          printf '%s\n' "$DOKKU_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_deploy ~/.ssh/known_hosts
+
+      - name: Deploy image via git:from-image
+        shell: bash
+        env:
+          DOKKU_HOST: ${{ secrets.DOKKU_HOST }}
+          DOKKU_APP: ${{ inputs.dokku_app }}
+          IMAGE_REF: ${{ inputs.image }}@${{ inputs.digest }}
+        run: |
+          set +e
+          output="$(ssh -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes "dokku@${DOKKU_HOST}" \
+            git:from-image "$DOKKU_APP" "$IMAGE_REF" 2>&1)"
+          status=$?
+          printf '%s\n' "$output"
+          if [[ "$status" -eq 0 ]] || { [[ "$status" -eq 1 ]] && grep -Fq 'No changes detected, skipping git commit' <<< "$output"; }; then
+            exit 0
+          fi
+          exit "$status"
+
+  deploy_env:
+    name: Deploy Dokku (${{ inputs.dokku_app }} / ${{ inputs.environment }})
+    if: inputs.environment != ''
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure SSH known_hosts and key
+        shell: bash
+        env:
+          DOKKU_HOST: ${{ secrets.DOKKU_HOST }}
+          DOKKU_SSH_PRIVATE_KEY: ${{ secrets.DOKKU_SSH_PRIVATE_KEY }}
+          DOKKU_KNOWN_HOSTS: ${{ secrets.DOKKU_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DOKKU_HOST:?Missing DOKKU_HOST}"
+          : "${DOKKU_SSH_PRIVATE_KEY:?Missing DOKKU_SSH_PRIVATE_KEY}"
+          : "${DOKKU_KNOWN_HOSTS:?Missing DOKKU_KNOWN_HOSTS}"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DOKKU_SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          printf '%s\n' "$DOKKU_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_deploy ~/.ssh/known_hosts
+
+      - name: Deploy image via git:from-image
+        shell: bash
+        env:
+          DOKKU_HOST: ${{ secrets.DOKKU_HOST }}
+          DOKKU_APP: ${{ inputs.dokku_app }}
+          IMAGE_REF: ${{ inputs.image }}@${{ inputs.digest }}
+        run: |
+          set +e
+          output="$(ssh -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes "dokku@${DOKKU_HOST}" \
+            git:from-image "$DOKKU_APP" "$IMAGE_REF" 2>&1)"
+          status=$?
+          printf '%s\n' "$output"
+          if [[ "$status" -eq 0 ]] || { [[ "$status" -eq 1 ]] && grep -Fq 'No changes detected, skipping git commit' <<< "$output"; }; then
+            exit 0
+          fi
+          exit "$status"
+
+  notify:
+    name: Notify Dokku Deploy
+    needs: [deploy_default, deploy_env]
+    if: always() && inputs.notify_on != 'never' && (inputs.notify_on == 'always' || needs.deploy_default.result == 'failure' || needs.deploy_env.result == 'failure' || needs.deploy_default.result == 'cancelled' || needs.deploy_env.result == 'cancelled')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Telegram / Slack notification
+        shell: bash
+        env:
+          DEF_RES: ${{ needs.deploy_default.result }}
+          ENV_RES: ${{ needs.deploy_env.result }}
+          DOKKU_APP: ${{ inputs.dokku_app }}
+          IMAGE_REF: ${{ inputs.image }}@${{ inputs.digest }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SLACK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TG_TOKEN" || -z "$TG_CHAT_ID" ]] && [[ -z "$SLACK_URL" ]]; then
+            echo "No Telegram or Slack secrets configured; skipping notification."
+            exit 0
+          fi
+          status="success"; icon="✅"
+          if [[ "$DEF_RES" == "failure" || "$ENV_RES" == "failure" ]]; then
+            status="failure"; icon="❌"
+          elif [[ "$DEF_RES" == "cancelled" || "$ENV_RES" == "cancelled" ]]; then
+            status="cancelled"; icon="⚠️"
+          fi
+          msg="$(printf '%s %s [%s] — Dokku Deploy (%s): %s\nActor: %s\nImage: %s\nRun: %s' "$icon" "$REPO" "$REF_NAME" "$DOKKU_APP" "$status" "$ACTOR" "$IMAGE_REF" "$RUN_URL")"
+          if [[ -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]]; then
+            jq -nc --arg chat_id "$TG_CHAT_ID" --arg text "$msg" '{chat_id: $chat_id, text: $text, disable_web_page_preview: true}' \
+              | curl -fsSL -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" -H 'Content-Type: application/json' -d @- >/dev/null
+          fi
+          if [[ -n "$SLACK_URL" ]]; then
+            jq -nc --arg text "$msg" '{text: $text}' \
+              | curl -fsSL -X POST "$SLACK_URL" -H 'Content-Type: application/json' -d @- >/dev/null
+          fi
