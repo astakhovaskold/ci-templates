@@ -98,7 +98,7 @@ Builds with Docker Buildx, caches layers in GitHub Actions cache, pushes to OCI 
 Clones the target GitOps infrastructure repository via deploy key, verifies `.services.<service_name>.image` exists (`yq -e`), updates `image.tag`, and pushes a commit so ArgoCD reconciles the rollout.
 
 - **Inputs:** `infra_repo` *(req)*, `values_file` *(req)*, `service_name` *(req)*, `new_tag` *(req)*, `target_branch` (`'main'`), `notify_on` (`'failure'`).
-- **Secrets:** `INFRA_DEPLOY_KEY` *(req)*, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `SLACK_WEBHOOK_URL`.
+- **Secrets:** `DEPLOY_KEY` *(req)*, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `SLACK_WEBHOOK_URL`.
 
 ### `deploy-compose-ssh.yml`
 

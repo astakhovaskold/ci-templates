@@ -86,7 +86,7 @@ jobs:
       new_tag: ${{ needs.publish.outputs.primary_tag }}
       notify_on: always
     secrets:
-      INFRA_DEPLOY_KEY: ${{ secrets.INFRA_DEPLOY_KEY }}
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
 ```

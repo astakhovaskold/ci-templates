@@ -131,12 +131,12 @@ if [[ -f .github/workflows/docker-publish.yml ]]; then
 fi
 
 if [[ -f .github/workflows/deploy-gitops-bump.yml ]]; then
-  assert_ruby "deploy-gitops-bump.yml defines repo/file/service/tag inputs and INFRA_DEPLOY_KEY" ".github/workflows/deploy-gitops-bump.yml" '
+  assert_ruby "deploy-gitops-bump.yml defines repo/file/service/tag inputs and DEPLOY_KEY" ".github/workflows/deploy-gitops-bump.yml" '
     on_block = doc["on"] || doc[true]
     wc = on_block["workflow_call"]
     missing_in = %w[infra_repo values_file service_name new_tag target_branch notify_on] - wc["inputs"].keys
     abort "missing inputs: #{missing_in}" unless missing_in.empty?
-    missing_sec = %w[INFRA_DEPLOY_KEY TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID SLACK_WEBHOOK_URL] - wc["secrets"].keys
+    missing_sec = %w[DEPLOY_KEY TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID SLACK_WEBHOOK_URL] - wc["secrets"].keys
     abort "missing secrets: #{missing_sec}" unless missing_sec.empty?
   '
   assert_ok "deploy-gitops-bump.yml validates target path before mutating and avoids run-inline inputs" \
@@ -169,7 +169,7 @@ assert_ok "LICENSE, docs/workflows.md, and docs/dockerfiles.md exist" \
 assert_ok "README.md YAML examples do not use secrets: inherit" \
   bash -c "! awk '/^\`\`\`yaml/,/^\`\`\`$/' README.md | grep -Fq 'secrets: inherit'"
 assert_ok "README.md and docs/workflows.md document inputs, outputs, and deploy secrets" \
-  bash -c "grep -Fq 'primary_tag' README.md && grep -Fq 'BUILD_SECRETS' docs/workflows.md && grep -Fq 'INFRA_DEPLOY_KEY' docs/workflows.md && grep -Fq 'DOKKU_SSH_PRIVATE_KEY' docs/workflows.md"
+  bash -c "grep -Fq 'primary_tag' README.md && grep -Fq 'BUILD_SECRETS' docs/workflows.md && grep -Fq 'DEPLOY_KEY' docs/workflows.md && grep -Fq 'DOKKU_SSH_PRIVATE_KEY' docs/workflows.md"
 
 if command -v actionlint >/dev/null 2>&1 && compgen -G ".github/workflows/*.yml" >/dev/null; then
   assert_ok "actionlint passes across workflows" actionlint .github/workflows/*.yml
